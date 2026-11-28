@@ -370,6 +370,12 @@ public final class DeviceTests extends Instrumentation {
             if (pngPack != null && !pngPack.isBlank()) verifyPackPngEncoding(context, pngPack);
             return;
         }
+        if ("true".equals(arguments.getString("webpOnly"))) {
+            String webpPack = arguments.getString("webpPack");
+            if (webpPack == null || webpPack.isBlank()) throw new IllegalArgumentException("webpPack");
+            verifyPackWebpExport(context, webpPack);
+            return;
+        }
         if ("true".equals(arguments.getString("packDiscoveryOnly"))) {
             verifyPackDiscoveryStopsAtFirstMatch();
             return;
@@ -5566,6 +5572,115 @@ public final class DeviceTests extends Instrumentation {
                         && png[12] == 73 && png[13] == 72 && png[14] == 68 && png[15] == 82,
                 "PNG signature and IHDR are present");
         return png[25] & 255;
+    }
+
+    private void verifyPackWebpExport(Context context, String packageName) throws Exception {
+        IconRepository.Pack pack = new IconRepository(context).load(packageName);
+        List<String> names = new ArrayList<>();
+        Map<String, byte[]> sourceWebps = new LinkedHashMap<>();
+        int size = pack.iconSize();
+        for (String candidate : pack.mappings.values().stream().distinct().sorted().toList()) {
+            Bitmap rendered = pack.render(candidate, size);
+            byte[] original;
+            try { original = pack.originalWebp(candidate, rendered); }
+            finally { rendered.recycle(); }
+            if (original != null) {
+                names.add(candidate);
+                sourceWebps.put(candidate, original);
+                if (names.size() == 3) break;
+            }
+        }
+        check(!names.isEmpty(), "WebP test pack has an unchanged WebP resource");
+        List<IconRepository.App> apps = new ArrayList<>();
+        Map<String, String> overrides = new LinkedHashMap<>();
+        Map<String, byte[]> originals = new LinkedHashMap<>();
+        Map<String, String> resourcesByEntry = new LinkedHashMap<>();
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i);
+            IconRepository.App app = new IconRepository.App(new ComponentName("dev.iconmanager.webp" + i,
+                    "dev.iconmanager.webp" + i + ".Main"), name);
+            apps.add(app);
+            overrides.put(app.key(), name);
+            String entryName = app.component().getPackageName() + ".png";
+            originals.put(entryName, sourceWebps.get(name));
+            resourcesByEntry.put(entryName, name);
+        }
+
+        Bitmap cover = ThemeEngine.cover(pack, apps, overrides);
+        ThemeEngine.Built unchanged;
+        try {
+            unchanged = ThemeEngine.build(context, "WebP pass-through", false, IconShape.NONE, false,
+                    pack, apps, overrides, cover, (done, total) -> {});
+        } finally { cover.recycle(); }
+        try {
+            ThemeEngine.verifyArchive(unchanged.file(), names.size(), IconShape.NONE, null,
+                    false, 0, false, null, null, null, size, null);
+            int reused = 0;
+            try (ZipFile archive = new ZipFile(unchanged.file());
+                 ZipInputStream icons = new ZipInputStream(archive.getInputStream(archive.getEntry("icons")))) {
+                for (ZipEntry entry; (entry = icons.getNextEntry()) != null;) {
+                    if (!entry.getName().endsWith(".png")) continue;
+                    String entryName = entry.getName();
+                    byte[] encoded = icons.readAllBytes();
+                    check(originals.containsKey(entryName)
+                                    ? java.util.Arrays.equals(originals.get(entryName), encoded)
+                                    : !isWebp(encoded),
+                            "Only unchanged source WebP bytes are copied under the existing .png entry name");
+                    if (originals.containsKey(entryName)) reused++;
+                    Bitmap actual = BitmapFactory.decodeByteArray(encoded, 0, encoded.length);
+                    Bitmap expected = pack.render(resourcesByEntry.get(entryName), size);
+                    try {
+                        String mismatch = actual == null ? "decode failed" : firstPixelMismatch(expected, actual);
+                        check(mismatch == null, "Reused WebP has the same rendered pixels"
+                                + (mismatch == null ? "" : ": " + mismatch));
+                    } finally {
+                        if (actual != null) actual.recycle();
+                        expected.recycle();
+                    }
+                }
+            }
+            check(reused == originals.size(), "All eligible source WebP files are reused unchanged");
+        } finally { Files.deleteIfExists(unchanged.file().toPath()); }
+
+        cover = ThemeEngine.cover(pack, apps, overrides);
+        ThemeEngine.Built processed;
+        try {
+            processed = ThemeEngine.build(context, "WebP processed fallback", false, IconShape.NONE, null, false,
+                    pack, apps, overrides, cover, null, null, false, false, null, false, true,
+                    null, 90, List.of(), null, false, (done, total) -> {});
+        } finally { cover.recycle(); }
+        try {
+            ThemeEngine.verifyArchive(processed.file(), names.size(), IconShape.NONE, null,
+                    false, 0, false, null, null, null, size, null);
+            try (ZipFile archive = new ZipFile(processed.file());
+                 ZipInputStream icons = new ZipInputStream(archive.getInputStream(archive.getEntry("icons")))) {
+                int count = 0;
+                for (ZipEntry entry; (entry = icons.getNextEntry()) != null;) {
+                    if (!entry.getName().endsWith(".png")) continue;
+                    String entryName = entry.getName();
+                    byte[] encoded = icons.readAllBytes();
+                    check(!isWebp(encoded), "A resized icon falls back to PNG rather than copying its source WebP");
+                    Bitmap actual = BitmapFactory.decodeByteArray(encoded, 0, encoded.length);
+                    Bitmap expected = IconRepository.Pack.scaleArtwork(
+                            pack.render(resourcesByEntry.get(entryName), size), 90);
+                    try {
+                        String mismatch = actual == null ? "decode failed" : firstPixelMismatch(expected, actual);
+                        check(mismatch == null, "PNG fallback preserves the resized icon pixels"
+                                + (mismatch == null ? "" : ": " + mismatch));
+                    } finally {
+                        if (actual != null) actual.recycle();
+                        expected.recycle();
+                    }
+                    count++;
+                }
+                check(count == names.size(), "Every resized icon remains present in the archive");
+            }
+        } finally { Files.deleteIfExists(processed.file().toPath()); }
+    }
+
+    private boolean isWebp(byte[] bytes) {
+        return bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
     }
 
     private void verifyPackPngEncoding(Context context, String packageName) throws Exception {

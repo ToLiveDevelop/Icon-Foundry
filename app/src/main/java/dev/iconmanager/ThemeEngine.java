@@ -740,6 +740,8 @@ final class ThemeEngine {
                                     shapeMask, maskSize, iconSize, filters)
                             : IconRepository.Pack.scaleArtwork(pack.render(target.getValue(), targetSize), iconScale);
                     try {
+                        byte[] originalWebp = !system && !overlayAll && !backgroundAll && iconScale == 100
+                                ? pack.originalWebp(target.getValue(), icon) : null;
                         if (system) {
                             // HONOR leaves theme PNGs untouched, so the fallback layers are baked in here.
                             IconOverlay.draw(icon, border);
@@ -748,7 +750,7 @@ final class ThemeEngine {
                             if (overlayAll) IconOverlay.draw(icon, overlay, overlayClip);
                             if (backgroundAll) IconBackground.draw(icon, background);
                         }
-                        put(zip, target.getKey() + ".png", png(icon));
+                        put(zip, target.getKey() + ".png", originalWebp == null ? png(icon) : originalWebp);
                     }
                     finally { icon.recycle(); }
                     progress.update(++done, targets.size());
@@ -1324,7 +1326,8 @@ final class ThemeEngine {
                     bounds.inJustDecodeBounds = true;
                     BitmapFactory.decodeStream(nested, null, bounds);
                     int expected = expectedSizes == null ? iconSize : expectedSizes.getOrDefault(name, -1);
-                    if (!seen.add(name) || bounds.outWidth != expected || bounds.outHeight != expected || !"image/png".equals(bounds.outMimeType)) {
+                    if (!seen.add(name) || bounds.outWidth != expected || bounds.outHeight != expected
+                            || !("image/png".equals(bounds.outMimeType) || "image/webp".equals(bounds.outMimeType))) {
                         throw new IOException(App.text(R.string.icon_image_invalid));
                     }
                     while (nested.read(buffer) != -1) { /* Validate CRC while streaming. */ }

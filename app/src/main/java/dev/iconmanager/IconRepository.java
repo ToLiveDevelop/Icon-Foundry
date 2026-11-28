@@ -13,6 +13,7 @@ import android.content.pm.ResolveInfo;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.util.Xml;
@@ -274,6 +275,31 @@ final class IconRepository {
             drawable.setBounds((size - w) / 2, (size - h) / 2, (size + w) / 2, (size + h) / 2);
             drawable.draw(new Canvas(bitmap));
             return bitmap;
+        }
+
+        byte[] originalWebp(String name, Bitmap expected) throws IOException {
+            if (FileIcons.isFile(name)) return null;
+            Resource resource = resource(name);
+            android.util.TypedValue value = new android.util.TypedValue();
+            try {
+                resource.resources().getValue(resource.id(), value, true);
+                if (value.string == null || !value.string.toString().endsWith(".webp")) return null;
+                byte[] bytes;
+                try (InputStream input = resource.resources().openRawResource(resource.id())) {
+                    bytes = input.readAllBytes();
+                }
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                if (decoded == null) return null;
+                try {
+                    if (!"image/webp".equals(options.outMimeType) || !expected.sameAs(decoded)) return null;
+                } finally {
+                    decoded.recycle();
+                }
+                return bytes;
+            } catch (Resources.NotFoundException error) {
+                throw new IOException(dev.iconmanager.App.text(R.string.icon_resource_error) + name, error);
+            }
         }
 
         private Resource resource(String name) throws IOException {
