@@ -45,8 +45,8 @@ android {
         applicationId 'dev.iconmanager'
         minSdk 34
         targetSdk 37
-        versionCode 56
-        versionName '1.40.4-experimental'
+        versionCode 57
+        versionName '1.41.0'
         testInstrumentationRunner 'dev.iconmanager.DeviceTests'
     }
     compileOptions {

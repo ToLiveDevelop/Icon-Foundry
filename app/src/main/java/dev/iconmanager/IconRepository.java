@@ -277,29 +277,74 @@ final class IconRepository {
             return bitmap;
         }
 
+        byte[] originalPng(String name, Bitmap expected) throws IOException {
+            return originalImage(name, expected, ".png", "image/png");
+        }
+
         byte[] originalWebp(String name, Bitmap expected) throws IOException {
+            return originalImage(name, expected, ".webp", "image/webp");
+        }
+
+        byte[] originalImage(String name, Bitmap expected) throws IOException {
             if (FileIcons.isFile(name)) return null;
             Resource resource = resource(name);
             android.util.TypedValue value = new android.util.TypedValue();
             try {
                 resource.resources().getValue(resource.id(), value, true);
-                if (value.string == null || !value.string.toString().endsWith(".webp")) return null;
-                byte[] bytes;
-                try (InputStream input = resource.resources().openRawResource(resource.id())) {
-                    bytes = input.readAllBytes();
-                }
-                BitmapFactory.Options options = new BitmapFactory.Options();
-                Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-                if (decoded == null) return null;
-                try {
-                    if (!"image/webp".equals(options.outMimeType) || !expected.sameAs(decoded)) return null;
-                } finally {
-                    decoded.recycle();
-                }
-                return bytes;
+                String path = value.string == null ? "" : value.string.toString();
+                if (path.endsWith(".png")) return readOriginalImage(resource, expected, "image/png");
+                if (path.endsWith(".webp")) return readOriginalImage(resource, expected, "image/webp");
+                return null;
             } catch (Resources.NotFoundException error) {
                 throw new IOException(dev.iconmanager.App.text(R.string.icon_resource_error) + name, error);
             }
+        }
+
+        private byte[] originalImage(String name, Bitmap expected, String extension, String mimeType)
+                throws IOException {
+            if (FileIcons.isFile(name)) return null;
+            Resource resource = resource(name);
+            android.util.TypedValue value = new android.util.TypedValue();
+            try {
+                resource.resources().getValue(resource.id(), value, true);
+                if (value.string == null || !value.string.toString().endsWith(extension)) return null;
+                return readOriginalImage(resource, expected, mimeType);
+            } catch (Resources.NotFoundException error) {
+                throw new IOException(dev.iconmanager.App.text(R.string.icon_resource_error) + name, error);
+            }
+        }
+
+        private byte[] readOriginalImage(Resource resource, Bitmap expected, String mimeType) throws IOException {
+            byte[] bytes;
+            try (InputStream input = resource.resources().openRawResource(resource.id())) {
+                bytes = input.readAllBytes();
+            }
+            return unchangedImage(bytes, expected, mimeType);
+        }
+
+        static byte[] unchangedImage(byte[] bytes, Bitmap expected, String mimeType) {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inPremultiplied = false;
+            Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            if (decoded == null) return null;
+            try {
+                if (!mimeType.equals(options.outMimeType) || !samePixels(expected, decoded)) return null;
+                return bytes;
+            } finally {
+                decoded.recycle();
+            }
+        }
+
+        static boolean samePixels(Bitmap first, Bitmap second) {
+            int width = first.getWidth(), height = first.getHeight();
+            if (second.getWidth() != width || second.getHeight() != height) return false;
+            int[] firstRow = new int[width], secondRow = new int[width];
+            for (int y = 0; y < height; y++) {
+                first.getPixels(firstRow, 0, width, 0, y, width, 1);
+                second.getPixels(secondRow, 0, width, 0, y, width, 1);
+                if (!java.util.Arrays.equals(firstRow, secondRow)) return false;
+            }
+            return true;
         }
 
         private Resource resource(String name) throws IOException {

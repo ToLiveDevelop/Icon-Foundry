@@ -670,7 +670,7 @@ final class ThemeEngine {
                 sizedMask = shapeMask.getWidth() == size ? shapeMask : FileIcons.fit(shapeMask, size);
             }
             return buildSized(context, title, fullPack, shape, corners, clearFolderBackground, pack, apps, overrides,
-                    cover, wallpaper, sizedOverlay, overlayAll, overlayClip, sizedBackground, backgroundAll,
+                    cover, wallpaper, sizedOverlay, overlayClip, sizedBackground,
                     backgroundClip, sizedMask, size, iconScale, filters, sizes, hideVolte, progress);
         } finally {
             if (sizedOverlay != null && sizedOverlay != overlay) sizedOverlay.recycle();
@@ -681,8 +681,8 @@ final class ThemeEngine {
 
     private static Built buildSized(Context context, String title, boolean fullPack, IconShape shape, int[] corners,
                        boolean clearFolderBackground, IconRepository.Pack pack, List<IconRepository.App> apps,
-                       Map<String, String> overrides, Bitmap cover, File wallpaper, Bitmap overlay, boolean overlayAll,
-                       boolean overlayClip, Bitmap background, boolean backgroundAll, boolean backgroundClip,
+                       Map<String, String> overrides, Bitmap cover, File wallpaper, Bitmap overlay,
+                       boolean overlayClip, Bitmap background, boolean backgroundClip,
                        Bitmap shapeMask, int iconSize, int iconScale, List<IconFilters.Filter> filters,
                        ExportSizes sizes, boolean hideVolte, Progress progress) throws Exception {
         if (shape == IconShape.FILE && shapeMask == null) throw new IOException(App.text(R.string.mask_file_missing));
@@ -705,7 +705,7 @@ final class ThemeEngine {
                 if (border == null) border = Bitmap.createBitmap(iconSize, iconSize, Bitmap.Config.ARGB_8888);
             }
             return build(context, title, shape, corners, clearFolderBackground, pack, cover,
-                    wallpaper, overlay, border, overlayAll, overlayClip, backdrop, backgroundAll, shapeMask,
+                    wallpaper, border, backdrop, shapeMask,
                     targets, count, maskSize, iconSize, iconScale, filters, sizes, hideVolte, progress);
         } finally {
             if (border != null) border.recycle();
@@ -715,8 +715,7 @@ final class ThemeEngine {
 
     private static Built build(Context context, String title, IconShape shape, int[] corners,
                                boolean clearFolderBackground, IconRepository.Pack pack,
-                               Bitmap cover, File wallpaper, Bitmap overlay, Bitmap border, boolean overlayAll,
-                               boolean overlayClip, Bitmap background, boolean backgroundAll,
+                               Bitmap cover, File wallpaper, Bitmap border, Bitmap background,
                                Bitmap shapeMask,
                                Map<String, String> targets, int count, int maskSize, int iconSize, int iconScale,
                                List<IconFilters.Filter> filters, ExportSizes sizes, boolean hideVolte,
@@ -740,17 +739,14 @@ final class ThemeEngine {
                                     shapeMask, maskSize, iconSize, filters)
                             : IconRepository.Pack.scaleArtwork(pack.render(target.getValue(), targetSize), iconScale);
                     try {
-                        byte[] originalWebp = !system && !overlayAll && !backgroundAll && iconScale == 100
-                                ? pack.originalWebp(target.getValue(), icon) : null;
+                        byte[] originalImage = !system && filters.isEmpty() && iconScale == 100
+                                ? pack.originalImage(target.getValue(), icon) : null;
                         if (system) {
                             // HONOR leaves theme PNGs untouched, so the fallback layers are baked in here.
                             IconOverlay.draw(icon, border);
                             IconBackground.draw(icon, background);
-                        } else {
-                            if (overlayAll) IconOverlay.draw(icon, overlay, overlayClip);
-                            if (backgroundAll) IconBackground.draw(icon, background);
                         }
-                        put(zip, target.getKey() + ".png", originalWebp == null ? png(icon) : originalWebp);
+                        put(zip, target.getKey() + ".png", originalImage == null ? png(icon) : originalImage);
                     }
                     finally { icon.recycle(); }
                     progress.update(++done, targets.size());
@@ -1285,7 +1281,9 @@ final class ThemeEngine {
                         Bitmap actual = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                         if (actual == null) throw new IOException(App.text(R.string.background_archive_error));
                         try {
-                            if (!actual.sameAs(background)) throw new IOException(App.text(R.string.background_archive_error));
+                            if (!IconRepository.Pack.samePixels(actual, background)) {
+                                throw new IOException(App.text(R.string.background_archive_error));
+                            }
                         } finally { actual.recycle(); }
                         hasBackground = true;
                         continue;
@@ -1296,7 +1294,9 @@ final class ThemeEngine {
                         Bitmap actual = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                         if (actual == null) throw new IOException(App.text(R.string.overlay_archive_error));
                         try {
-                            if (!actual.sameAs(overlay)) throw new IOException(App.text(R.string.overlay_archive_error));
+                            if (!IconRepository.Pack.samePixels(actual, overlay)) {
+                                throw new IOException(App.text(R.string.overlay_archive_error));
+                            }
                         } finally { actual.recycle(); }
                         hasOverlay = true;
                         continue;
@@ -1312,7 +1312,9 @@ final class ThemeEngine {
                             }
                             Bitmap expected = shape.mask(maskSize, corners, shapeMask, iconSize);
                             try {
-                                if (!mask.sameAs(expected)) throw new IOException(App.text(R.string.mask_shape_error));
+                                if (!IconRepository.Pack.samePixels(mask, expected)) {
+                                    throw new IOException(App.text(R.string.mask_shape_error));
+                                }
                             } finally { expected.recycle(); }
                         } finally { mask.recycle(); }
                         hasMask = true;

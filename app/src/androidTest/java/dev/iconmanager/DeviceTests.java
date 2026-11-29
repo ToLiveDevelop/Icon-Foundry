@@ -2836,14 +2836,7 @@ public final class DeviceTests extends Instrumentation {
                                             case "icon_border.png" -> border.copy(Bitmap.Config.ARGB_8888, true);
                                             case "icon_background.png" -> backdrop.copy(Bitmap.Config.ARGB_8888, true);
                                             case "icon_mask.png" -> expectedMask.copy(Bitmap.Config.ARGB_8888, true);
-                                            default -> {
-                                                Bitmap rendered = combined.render(icon, size);
-                                                if (all) {
-                                                    IconOverlay.draw(rendered, overlay, true);
-                                                    IconBackground.draw(rendered, backdrop);
-                                                }
-                                                yield rendered;
-                                            }
+                                            default -> combined.render(icon, size);
                                         };
                                         try { check(actual.sameAs(expected), "Export preserves scaled layer alignment: "
                                                 + shape + "/" + all + "/" + entry.getName()); }
@@ -2965,8 +2958,7 @@ public final class DeviceTests extends Instrumentation {
                         Bitmap expected = entry.getName().equals("icon_border.png") ? scaled.copy(Bitmap.Config.ARGB_8888, true)
                                 : pack.render(scaledOverrides.get(scaledApp.key()), 192);
                         try {
-                            if (!entry.getName().equals("icon_border.png")) IconOverlay.draw(expected, scaled);
-                            check(actual.sameAs(expected), "Export uses scaled artwork for border and baked icons");
+                            check(actual.sameAs(expected), "Export keeps source icons separate from the scaled border layer");
                         } finally { actual.recycle(); expected.recycle(); }
                         borderFound |= entry.getName().equals("icon_border.png");
                         appFound |= entry.getName().equals("dev.test.scaled.png");
@@ -3003,12 +2995,7 @@ public final class DeviceTests extends Instrumentation {
                                 Bitmap actual = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                                 Bitmap packIcon = pack.render(scaledOverrides.get(scaledApp.key()), 192);
                                 try {
-                                    boolean inside = true;
-                                    for (int y = 0; y < 192; y++) for (int x = 0; x < 192; x++) {
-                                        if (android.graphics.Color.alpha(packIcon.getPixel(x, y)) == 0
-                                                && android.graphics.Color.alpha(actual.getPixel(x, y)) != 0) inside = false;
-                                    }
-                                    check(inside, "Clipped baked overlay never paints outside the pack icon");
+                                    check(actual.sameAs(packIcon), "Separate border layer leaves the source icon unchanged");
                                 } finally { actual.recycle(); packIcon.recycle(); }
                                 appFound = true;
                             }
@@ -3045,8 +3032,7 @@ public final class DeviceTests extends Instrumentation {
                             Bitmap actual = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                             Bitmap expected = pack.render(icon, 192);
                             try {
-                                if (all) IconOverlay.draw(expected, overlay);
-                                check(actual.sameAs(expected), "Overlay scope controls exported pack icon pixels exactly once");
+                                check(actual.sameAs(expected), "Overlay layer does not alter exported pack icon pixels");
                             } finally { actual.recycle(); expected.recycle(); }
                             found = true;
                         }
@@ -3177,11 +3163,7 @@ public final class DeviceTests extends Instrumentation {
                                 : source.copy(Bitmap.Config.ARGB_8888, true);
                         try {
                             if (name.equals("dev.test.background.png")) {
-                                IconOverlay.draw(expected, activeOverlay, true);
-                                if (all) IconBackground.draw(expected, backdrop);
                                 foundIcon = true;
-                                if (all && clip) check(actual.getPixel(96, 32) == android.graphics.Color.GREEN,
-                                        "Overlay clipping uses original icon alpha, not the added background");
                             }
                             foundBackground |= name.equals("icon_background.png");
                             foundBorder |= name.equals("icon_border.png");
@@ -4742,13 +4724,9 @@ public final class DeviceTests extends Instrumentation {
                                     "Mixed archive exact PNG dimensions: " + icon.getName());
                             if (icon.getName().equals("dev.test.b.png")) {
                                 Bitmap wanted = IconRepository.Pack.scaleArtwork(combined.render(combined.automatic(b), chosen), 75);
-                                Bitmap background = IconBackground.render(layer, IconShape.FILE, null,
-                                        combined.fallbackSize(), true, mask);
                                 try {
-                                    IconOverlay.draw(wanted, layer, true);
-                                    IconBackground.draw(wanted, background);
-                                    check(actual.sameAs(wanted), "Small canvas preserves scale, clipping and fitted All layers");
-                                } finally { wanted.recycle(); background.recycle(); }
+                                    check(actual.sameAs(wanted), "Small canvas keeps source artwork separate from layers");
+                                } finally { wanted.recycle(); }
                             }
                             found++;
                         } finally { if (actual != null) actual.recycle(); }
@@ -5442,6 +5420,30 @@ public final class DeviceTests extends Instrumentation {
         try {
             java.io.ByteArrayOutputStream original = new java.io.ByteArrayOutputStream();
             check(fewColors.compress(Bitmap.CompressFormat.PNG, 100, original), "Reference PNG encoding succeeds");
+            byte[] sourcePng = original.toByteArray();
+            byte[] copiedPng = IconRepository.Pack.unchangedImage(sourcePng, fewColors, "image/png");
+            check(java.util.Arrays.equals(copiedPng, sourcePng),
+                    "Unchanged PNG source bytes are eligible for direct copying");
+            Bitmap copied = BitmapFactory.decodeByteArray(copiedPng, 0, copiedPng.length);
+            try {
+                check(copied != null && copied.getWidth() == fewColors.getWidth()
+                                && copied.getHeight() == fewColors.getHeight() && copied.sameAs(fewColors)
+                                && Color.alpha(copied.getPixel(1, 0)) == 64,
+                        "Direct PNG copy preserves dimensions, rendered pixels and partial alpha");
+            } finally { if (copied != null) copied.recycle(); }
+            Bitmap scaled = IconRepository.Pack.scaleArtwork(
+                    fewColors.copy(Bitmap.Config.ARGB_8888, true), 90);
+            try {
+                check(IconRepository.Pack.unchangedImage(sourcePng, scaled, "image/png") == null,
+                        "A scaled PNG is rejected for direct copying");
+            } finally { scaled.recycle(); }
+            Bitmap resized = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+            try {
+                check(IconRepository.Pack.unchangedImage(sourcePng, resized, "image/png") == null,
+                        "A PNG with mismatched dimensions is rejected for direct copying");
+            } finally { resized.recycle(); }
+            check(IconRepository.Pack.unchangedImage(sourcePng, fewColors, "image/webp") == null,
+                    "PNG bytes are rejected when the source MIME type is WebP");
             byte[] encoded = ThemeEngine.png(fewColors);
             check(pngColorType(encoded) == 3 && encoded.length < original.size(),
                     "Small RGBA palette exports as a smaller indexed PNG");
@@ -5564,6 +5566,135 @@ public final class DeviceTests extends Instrumentation {
                 }
             }
         } finally { Files.deleteIfExists(built.file().toPath()); }
+        verifyPngCopyWithSeparateLayers(context);
+    }
+
+    private void verifyPngCopyWithSeparateLayers(Context context) throws Exception {
+        Context testContext = getContext();
+        int resourceId = testContext.getResources().getIdentifier("direct_copy", "drawable",
+                testContext.getPackageName());
+        check(resourceId != 0, "Pass-through fixture PNG is present in the test APK");
+        IconRepository.Pack pack = new IconRepository.Pack(testContext.getPackageName(), "PNG copy fixture",
+                testContext.getResources(), null, context.getPackageManager());
+        pack.icons.put("direct_copy", new IconRepository.Icon("direct_copy", "test", resourceId));
+        IconRepository.App app = new IconRepository.App(
+                new ComponentName("dev.iconmanager.pngcopy", "dev.iconmanager.pngcopy.Main"), "PNG copy");
+        Map<String, String> overrides = Map.of(app.key(), "direct_copy");
+        Bitmap cover = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+        Bitmap overlay = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
+        Bitmap background = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
+        android.graphics.Paint paint = new android.graphics.Paint();
+        paint.setColor(Color.GREEN);
+        new android.graphics.Canvas(overlay).drawRect(80, 80, 112, 112, paint);
+        background.eraseColor(Color.BLUE);
+        paint.setColor(Color.YELLOW);
+        new android.graphics.Canvas(background).drawRect(16, 16, 176, 176, paint);
+        byte[] source;
+        try (var input = testContext.getResources().openRawResource(resourceId)) {
+            source = input.readAllBytes();
+        }
+        try {
+            Bitmap rendered = pack.render("direct_copy", 192);
+            try {
+                check(java.util.Arrays.equals(pack.originalPng("direct_copy", rendered), source),
+                        "Unchanged PNG resource matches the full RGBA render");
+            } finally { rendered.recycle(); }
+
+            ThemeEngine.Built unchanged = ThemeEngine.build(context, "Layer-independent PNG", false,
+                    IconShape.NONE, null, false, pack, List.of(app), overrides, cover, null, overlay, true,
+                    true, background, true, true, null, 100, List.of(), (done, total) -> {});
+            try {
+                boolean iconFound = false, borderFound = false, backgroundFound = false;
+                try (ZipFile archive = new ZipFile(unchanged.file());
+                     ZipInputStream icons = new ZipInputStream(archive.getInputStream(archive.getEntry("icons")))) {
+                    for (ZipEntry entry; (entry = icons.getNextEntry()) != null;) {
+                        byte[] bytes = icons.readAllBytes();
+                        if (entry.getName().equals(app.component().getPackageName() + ".png")) {
+                            check(java.util.Arrays.equals(bytes, source),
+                                    "All-icons overlays and backgrounds do not prevent source PNG copying");
+                            Bitmap actual = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                            Bitmap expected = pack.render("direct_copy", 192);
+                            try {
+                                check(actual != null && actual.getWidth() == 192 && actual.getHeight() == 192
+                                                && actual.sameAs(expected)
+                                                && Color.alpha(actual.getPixel(96, 48)) == 170,
+                                        "Copied PNG keeps source dimensions, rendered pixels and alpha");
+                            } finally {
+                                if (actual != null) actual.recycle();
+                                expected.recycle();
+                            }
+                            iconFound = true;
+                        } else if (entry.getName().equals("icon_border.png")) {
+                            borderFound = true;
+                        } else if (entry.getName().equals("icon_background.png")) {
+                            backgroundFound = true;
+                        }
+                    }
+                }
+                check(iconFound && borderFound && backgroundFound,
+                        "Overlay and background remain separate archive resources");
+            } finally { Files.deleteIfExists(unchanged.file().toPath()); }
+
+            IconFilters.Position positionFilter = new IconFilters.Position();
+            positionFilter.set(1, 10);
+            ThemeEngine.Built filtered = ThemeEngine.build(context, "Filtered PNG copy check", false,
+                    IconShape.NONE, null, false, pack, List.of(app), overrides, cover, null, overlay, true,
+                    true, background, true, true, null, 100, List.of(positionFilter), (done, total) -> {});
+            try {
+                boolean filteredIconFound = false;
+                try (ZipFile archive = new ZipFile(filtered.file());
+                     ZipInputStream icons = new ZipInputStream(archive.getInputStream(archive.getEntry("icons")))) {
+                    for (ZipEntry entry; (entry = icons.getNextEntry()) != null;) {
+                        if (!entry.getName().equals(app.component().getPackageName() + ".png")) continue;
+                        byte[] bytes = icons.readAllBytes();
+                        check(!java.util.Arrays.equals(bytes, source),
+                                "A configured filter disables direct source-image copying");
+                        Bitmap actual = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                        Bitmap expected = pack.render("direct_copy", 192);
+                        try {
+                            String mismatch = actual == null ? "decode failed" : firstPixelMismatch(expected, actual);
+                            check(mismatch == null, "Filter configuration falls back without changing pack pixels");
+                        } finally {
+                            if (actual != null) actual.recycle();
+                            expected.recycle();
+                        }
+                        filteredIconFound = true;
+                        break;
+                    }
+                }
+                check(filteredIconFound, "Filtered export includes the target icon");
+            } finally { Files.deleteIfExists(filtered.file().toPath()); }
+
+            Bitmap scaledSource = pack.render("direct_copy", 192);
+            Bitmap scaled = IconRepository.Pack.scaleArtwork(scaledSource, 90);
+            try {
+                ThemeEngine.Built processed = ThemeEngine.build(context, "Scaled PNG layer check", false,
+                        IconShape.NONE, null, false, pack, List.of(app), overrides, cover, null, overlay, true,
+                        true, background, true, true, null, 90, List.of(), (done, total) -> {});
+                boolean scaledIconFound = false;
+                try (ZipFile archive = new ZipFile(processed.file());
+                     ZipInputStream icons = new ZipInputStream(archive.getInputStream(archive.getEntry("icons")))) {
+                    for (ZipEntry entry; (entry = icons.getNextEntry()) != null;) {
+                        if (!entry.getName().equals(app.component().getPackageName() + ".png")) continue;
+                        byte[] bytes = icons.readAllBytes();
+                        check(!java.util.Arrays.equals(bytes, source),
+                                "Changing the icon scale falls back to PNG encoding");
+                        Bitmap actual = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                        try {
+                            check(actual != null && actual.sameAs(scaled),
+                                    "Scaled export preserves the processed pixels without baking layers");
+                        } finally { if (actual != null) actual.recycle(); }
+                        scaledIconFound = true;
+                        break;
+                    }
+                } finally {
+                    Files.deleteIfExists(processed.file().toPath());
+                }
+                check(scaledIconFound, "Scaled export includes the target icon");
+            } finally {
+                scaled.recycle();
+            }
+        } finally { cover.recycle(); overlay.recycle(); background.recycle(); }
     }
 
     private int pngColorType(byte[] png) {
@@ -5704,11 +5835,18 @@ public final class DeviceTests extends Instrumentation {
             Bitmap rendered = pack.render(name, size);
             byte[] encoded;
             java.io.ByteArrayOutputStream original = new java.io.ByteArrayOutputStream();
+            byte[] passThrough;
             try {
                 check(rendered.compress(Bitmap.CompressFormat.PNG, 100, original), "Pack reference PNG encoding succeeds");
-                encoded = ThemeEngine.png(rendered);
+                passThrough = pack.originalPng(name, rendered);
+                encoded = passThrough == null ? ThemeEngine.png(rendered) : passThrough;
             } finally { rendered.recycle(); }
-            check(encoded.length <= original.size(), "Pack PNG never exceeds the original encoded size");
+            if (passThrough == null) {
+                check(encoded.length <= original.size(), "Pack PNG never exceeds the original encoded size");
+            } else {
+                check(java.util.Arrays.equals(passThrough, source),
+                        "Unchanged PNG pack resources retain their exact source bytes");
+            }
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inPremultiplied = false;
             Bitmap baseline = BitmapFactory.decodeByteArray(original.toByteArray(), 0, original.size(), options);
