@@ -285,6 +285,32 @@ final class IconRepository {
             return originalImage(name, expected, ".webp", "image/webp");
         }
 
+        byte[] originalImage(String name, int expectedSize) throws IOException {
+            if (FileIcons.isFile(name)) return null;
+            Resource resource = resource(name);
+            android.util.TypedValue value = new android.util.TypedValue();
+            try {
+                resource.resources().getValue(resource.id(), value, true);
+                String path = value.string == null ? "" : value.string.toString();
+                String mimeType = path.endsWith(".png") && !path.endsWith(".9.png") ? "image/png"
+                        : path.endsWith(".webp") ? "image/webp" : null;
+                if (mimeType == null) return null;
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inJustDecodeBounds = true;
+                options.inScaled = false;
+                try (InputStream input = resource.resources().openRawResource(resource.id())) {
+                    BitmapFactory.decodeStream(input, null, options);
+                }
+                if (!mimeType.equals(options.outMimeType) || options.outWidth != expectedSize
+                        || options.outHeight != expectedSize) return null;
+                try (InputStream input = resource.resources().openRawResource(resource.id())) {
+                    return input.readAllBytes();
+                }
+            } catch (Resources.NotFoundException error) {
+                throw new IOException(dev.iconmanager.App.text(R.string.icon_resource_error) + name, error);
+            }
+        }
+
         byte[] originalImage(String name, Bitmap expected) throws IOException {
             if (FileIcons.isFile(name)) return null;
             Resource resource = resource(name);

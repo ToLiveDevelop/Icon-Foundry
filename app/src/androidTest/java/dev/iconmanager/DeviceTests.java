@@ -370,6 +370,10 @@ public final class DeviceTests extends Instrumentation {
             if (pngPack != null && !pngPack.isBlank()) verifyPackPngEncoding(context, pngPack);
             return;
         }
+        if ("true".equals(arguments.getString("fastCopyOnly"))) {
+            verifyPngCopyWithSeparateLayers(context);
+            return;
+        }
         if ("true".equals(arguments.getString("webpOnly"))) {
             String webpPack = arguments.getString("webpPack");
             if (webpPack == null || webpPack.isBlank()) throw new IllegalArgumentException("webpPack");
@@ -5594,6 +5598,10 @@ public final class DeviceTests extends Instrumentation {
             source = input.readAllBytes();
         }
         try {
+            check(java.util.Arrays.equals(pack.originalImage("direct_copy", 192), source),
+                    "Fast pass-through accepts a source image with the original dimensions");
+            check(pack.originalImage("direct_copy", 96) == null,
+                    "Fast pass-through rejects a source image with mismatched dimensions");
             Bitmap rendered = pack.render("direct_copy", 192);
             try {
                 check(java.util.Arrays.equals(pack.originalPng("direct_copy", rendered), source),
@@ -5607,9 +5615,13 @@ public final class DeviceTests extends Instrumentation {
                 boolean iconFound = false, borderFound = false, backgroundFound = false;
                 try (ZipFile archive = new ZipFile(unchanged.file());
                      ZipInputStream icons = new ZipInputStream(archive.getInputStream(archive.getEntry("icons")))) {
+                    check(archive.getEntry("icons").getMethod() == ZipEntry.STORED,
+                            "Nested icon archive avoids redundant compression");
                     for (ZipEntry entry; (entry = icons.getNextEntry()) != null;) {
                         byte[] bytes = icons.readAllBytes();
                         if (entry.getName().equals(app.component().getPackageName() + ".png")) {
+                            check(entry.getMethod() == ZipEntry.STORED,
+                                    "Copied icon bytes are not recompressed inside the archive");
                             check(java.util.Arrays.equals(bytes, source),
                                     "All-icons overlays and backgrounds do not prevent source PNG copying");
                             Bitmap actual = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);

@@ -725,30 +725,36 @@ final class ThemeEngine {
         File nested = File.createTempFile("icons-", ".zip", context.getCacheDir());
         File result = File.createTempFile("theme-", ".hnt", context.getCacheDir());
         boolean complete = false;
+        CRC32 nestedCrc = new CRC32();
         Map<String, Integer> expectedSizes = new java.util.LinkedHashMap<>();
         try {
-            try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(nested))) {
+            try (ZipOutputStream zip = new ZipOutputStream(
+                    new java.util.zip.CheckedOutputStream(new FileOutputStream(nested), nestedCrc))) {
                 int done = 0;
                 for (var target : targets.entrySet()) {
                     if (!IconRepository.safeName(target.getKey())) throw new IOException(App.text(R.string.component_name_error));
                     boolean system = target.getValue().startsWith(SYSTEM_ICON);
                     int targetSize = sizes == null ? iconSize : sizes.forIcon(target.getValue(), pack.packageName);
                     expectedSizes.put(target.getKey() + ".png", targetSize);
-                    Bitmap icon = system
-                            ? systemIcon(context, target.getValue().substring(SYSTEM_ICON.length()), shape, corners,
-                                    shapeMask, maskSize, iconSize, filters)
-                            : IconRepository.Pack.scaleArtwork(pack.render(target.getValue(), targetSize), iconScale);
-                    try {
-                        byte[] originalImage = !system && filters.isEmpty() && iconScale == 100
-                                ? pack.originalImage(target.getValue(), icon) : null;
-                        if (system) {
-                            // HONOR leaves theme PNGs untouched, so the fallback layers are baked in here.
-                            IconOverlay.draw(icon, border);
-                            IconBackground.draw(icon, background);
+                    byte[] originalImage = !system && filters.isEmpty() && iconScale == 100
+                            ? pack.originalImage(target.getValue(), targetSize) : null;
+                    if (originalImage != null) {
+                        putStored(zip, target.getKey() + ".png", originalImage);
+                    } else {
+                        Bitmap icon = system
+                                ? systemIcon(context, target.getValue().substring(SYSTEM_ICON.length()), shape, corners,
+                                        shapeMask, maskSize, iconSize, filters)
+                                : IconRepository.Pack.scaleArtwork(pack.render(target.getValue(), targetSize), iconScale);
+                        try {
+                            if (system) {
+                                // HONOR leaves theme PNGs untouched, so the fallback layers are baked in here.
+                                IconOverlay.draw(icon, border);
+                                IconBackground.draw(icon, background);
+                            }
+                            putStored(zip, target.getKey() + ".png", png(icon));
                         }
-                        put(zip, target.getKey() + ".png", originalImage == null ? png(icon) : originalImage);
+                        finally { icon.recycle(); }
                     }
-                    finally { icon.recycle(); }
                     progress.update(++done, targets.size());
                 }
                 if (shape != IconShape.NONE) {
@@ -770,7 +776,12 @@ final class ThemeEngine {
                     put(zip, "wallpaper/home_wallpaper_0.jpg", wallpaperBytes);
                     put(zip, "wallpaper/unlock_wallpaper_0.jpg", wallpaperBytes);
                 }
-                zip.putNextEntry(new ZipEntry("icons"));
+                ZipEntry iconArchive = new ZipEntry("icons");
+                iconArchive.setMethod(ZipEntry.STORED);
+                iconArchive.setSize(nested.length());
+                iconArchive.setCompressedSize(nested.length());
+                iconArchive.setCrc(nestedCrc.getValue());
+                zip.putNextEntry(iconArchive);
                 try (InputStream input = new FileInputStream(nested)) { input.transferTo(zip); }
                 zip.closeEntry();
                 if (hideVolte) {
@@ -1510,6 +1521,18 @@ final class ThemeEngine {
     }
     private static void put(ZipOutputStream zip, String name, byte[] bytes) throws IOException {
         zip.putNextEntry(new ZipEntry(name)); zip.write(bytes); zip.closeEntry();
+    }
+    private static void putStored(ZipOutputStream zip, String name, byte[] bytes) throws IOException {
+        CRC32 crc = new CRC32();
+        crc.update(bytes);
+        ZipEntry entry = new ZipEntry(name);
+        entry.setMethod(ZipEntry.STORED);
+        entry.setSize(bytes.length);
+        entry.setCompressedSize(bytes.length);
+        entry.setCrc(crc.getValue());
+        zip.putNextEntry(entry);
+        zip.write(bytes);
+        zip.closeEntry();
     }
     private static byte[] digest(InputStream input) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
