@@ -549,6 +549,10 @@ final class IconRepository {
         Pack pack = new Pack(packageName,
                 pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString(), resources, badge(packageName), pm);
         pack.fileIcons = fileIcons;
+        Map<String, Integer> ids = new java.util.HashMap<>();
+        String fromAppfilter = dev.iconmanager.App.text(R.string.from_appfilter);
+        String all = dev.iconmanager.App.text(R.string.category_all);
+        int day = Calendar.getInstance().get(Calendar.DAY_OF_MONTH);
         parse(resources, packageName, "appfilter", parser -> {
             String tag = parser.getName();
             if (!tag.equals("item") && !tag.equals("calendar")) return;
@@ -559,29 +563,29 @@ final class IconRepository {
             if (tag.equals("calendar")) {
                 String prefix = parser.getAttributeValue(null, "prefix");
                 if (prefix == null) return;
-                drawable = prefix + Calendar.getInstance().get(Calendar.DAY_OF_MONTH);
+                drawable = prefix + day;
             }
             if (drawable == null || drawable.isBlank()) return;
-            if (addIcon(pack, drawable, dev.iconmanager.App.text(R.string.from_appfilter))) {
+            if (addIcon(pack, drawable, fromAppfilter, ids)) {
                 pack.mappings.putIfAbsent(component.flattenToString(), drawable);
                 pack.byPackage.putIfAbsent(component.getPackageName(), drawable);
             }
         }, () -> {}, () -> !pack.mappings.isEmpty());
-        String[] category = {dev.iconmanager.App.text(R.string.category_all)};
+        String[] category = {all};
         java.util.Set<String> catalogued = new java.util.HashSet<>();
         // Some packs expose no catalogue; their mapped resources remain selectable.
         if (hasXml(resources, packageName, "drawable")) {
             parse(resources, packageName, "drawable", parser -> {
                 if (parser.getName().equals("category")) {
                     category[0] = parser.getAttributeValue(null, "title");
-                    if (category[0] == null) category[0] = dev.iconmanager.App.text(R.string.category_all);
+                    if (category[0] == null) category[0] = all;
                 } else if (parser.getName().equals("item")) {
                     String name = parser.getAttributeValue(null, "drawable");
-                    if (name != null && !catalogued.contains(name) && addIcon(pack, name, category[0])) {
+                    if (name != null && !catalogued.contains(name) && addIcon(pack, name, category[0], ids)) {
                         catalogued.add(name);
                     }
                 }
-            }, () -> category[0] = dev.iconmanager.App.text(R.string.category_all), () -> !catalogued.isEmpty());
+            }, () -> category[0] = all, () -> !catalogued.isEmpty());
         }
         if (pack.icons.isEmpty()) throw new IOException(dev.iconmanager.App.text(R.string.pack_empty));
         return pack;
@@ -607,7 +611,16 @@ final class IconRepository {
     }
 
     static boolean safeName(String name) {
-        return name.matches("[A-Za-z_][A-Za-z0-9_.$]*") && !name.contains("..");
+        int length = name.length();
+        if (length == 0) return false;
+        char first = name.charAt(0);
+        if (!(first >= 'A' && first <= 'Z' || first >= 'a' && first <= 'z' || first == '_')) return false;
+        for (int i = 1; i < length; i++) {
+            char c = name.charAt(i);
+            if (c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '$') continue;
+            if (c != '.' || name.charAt(i - 1) == '.') return false;
+        }
+        return true;
     }
 
     static String reference(String packageName, String resource) {
@@ -624,9 +637,15 @@ final class IconRepository {
         return reference.substring(reference.indexOf(':') + 1);
     }
 
-    private static boolean addIcon(Pack pack, String name, String category) {
-        int id = pack.resources.getIdentifier(name, "drawable", pack.packageName);
-        if (id == 0) id = pack.resources.getIdentifier(name, "mipmap", pack.packageName);
+    private static boolean addIcon(Pack pack, String name, String category, Map<String, Integer> ids) {
+        Integer known = ids.get(name);
+        int id;
+        if (known != null) id = known;
+        else {
+            id = pack.resources.getIdentifier(name, "drawable", pack.packageName);
+            if (id == 0) id = pack.resources.getIdentifier(name, "mipmap", pack.packageName);
+            ids.put(name, id);
+        }
         if (id == 0) {
             pack.unavailable.add(name);
             return false;

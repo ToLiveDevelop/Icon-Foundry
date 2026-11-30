@@ -438,9 +438,10 @@ public final class MainActivity extends Activity {
         buildScreen();
         List<String> selected = List.copyOf(draft.packs);
         List<String> missing = new ArrayList<>();
+        IconRepository.Pack[] combined = new IconRepository.Pack[1];
         work(getString(R.string.loading_template), () -> {
             java.util.concurrent.ExecutorService loaders = java.util.concurrent.Executors.newFixedThreadPool(
-                    Math.max(1, Math.min(4, selected.size())));
+                    Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), selected.size())));
             try {
                 List<java.util.concurrent.Future<IconRepository.Pack>> pending = new ArrayList<>();
                 for (String packageName : selected) pending.add(loaders.submit(() -> repository.load(packageName)));
@@ -457,10 +458,12 @@ public final class MainActivity extends Activity {
                     }
                 }
                 if (loaded.isEmpty() && absent != null) throw absent;
+                // Merging thousands of entries must not block the UI thread.
+                combined[0] = IconRepository.combine(loaded);
                 return loaded;
             } finally { loaders.shutdownNow(); }
         }, loaded -> {
-            packs.addAll(loaded); pack = IconRepository.combine(packs); refresh();
+            packs.addAll(loaded); pack = combined[0]; refresh();
             if (!missing.isEmpty()) showError(new IOException(getString(R.string.packs_missing, String.join(", ", missing))));
         }, () -> {}, true);
     }
